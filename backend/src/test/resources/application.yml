@@ -1,0 +1,23 @@
+spring:
+  profiles:
+    active: test
+  datasource:
+    url: jdbc:h2:mem:audiosteg_test;DB_CLOSE_DELAY=-1;MODE=MySQL
+    username: sa
+    password: 
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+  flyway:
+    enabled: false
+
+server:
+  port: 0
+
+app:
+  storage:
+    base-dir: ./target/test-storage
+  cors:
+    allowed-origins: http://localhost:5173
