@@ -19,10 +19,15 @@ public class CapacityCalculator {
     ) {}
 
     public CapacityReport calculate(int totalBitsEmbedded, int totalAudioSamples, int sampleRate) {
-        double durationSeconds = (sampleRate > 0) ? ((double) totalAudioSamples / sampleRate) : 0.0;
+        return calculate(totalBitsEmbedded, totalAudioSamples, sampleRate, 1);
+    }
+
+    public CapacityReport calculate(long totalBitsEmbedded, int totalAudioSamples, int sampleRate, int channels) {
+        int safeChannels = Math.max(1, channels);
+        double durationSeconds = (sampleRate > 0) ? ((double) totalAudioSamples / (sampleRate * safeChannels)) : 0.0;
         double bps = (durationSeconds > 0) ? (totalBitsEmbedded / durationSeconds) : 0.0;
         double bpp = (totalAudioSamples > 0) ? ((double) totalBitsEmbedded / totalAudioSamples) : 0.0;
 
-        return new CapacityReport(totalBitsEmbedded, durationSeconds, bps, bpp);
+        return new CapacityReport((int) Math.min(Integer.MAX_VALUE, totalBitsEmbedded), durationSeconds, bps, bpp);
     }
 }

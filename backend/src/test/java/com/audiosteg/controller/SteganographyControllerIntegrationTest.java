@@ -136,5 +136,33 @@ public class SteganographyControllerIntegrationTest {
         assertNotNull(explainRes.getBody().naturalLanguageSummary());
         assertNotNull(explainRes.getBody().featureImportances());
         assertNotNull(explainRes.getBody().policyDistribution());
+
+        // 9. Test GET /api/v1/embed/{jobId}/attacks (persisted attacks) & re-run deduplication
+        ResponseEntity<AttackComparisonResponse> persistedAttacksRes = restTemplate.getForEntity(
+                baseUrl + "/embed/" + jobId + "/attacks", AttackComparisonResponse.class);
+        assertEquals(HttpStatus.OK, persistedAttacksRes.getStatusCode());
+        assertNotNull(persistedAttacksRes.getBody());
+        assertEquals(5, persistedAttacksRes.getBody().attacks().size());
+
+        // 10. Test GET /api/v1/embed/{jobId}/download/COVER & GET /api/v1/embed/jobs
+        ResponseEntity<byte[]> coverDownloadRes = restTemplate.getForEntity(
+                baseUrl + "/embed/" + jobId + "/download/COVER", byte[].class);
+        assertEquals(HttpStatus.OK, coverDownloadRes.getStatusCode());
+        assertNotNull(coverDownloadRes.getBody());
+        assertTrue(coverDownloadRes.getBody().length > 1000);
+
+        ResponseEntity<JobSummaryDto[]> jobsRes = restTemplate.getForEntity(
+                baseUrl + "/embed/jobs", JobSummaryDto[].class);
+        assertEquals(HttpStatus.OK, jobsRes.getStatusCode());
+        assertNotNull(jobsRes.getBody());
+        assertTrue(java.util.Arrays.stream(jobsRes.getBody()).anyMatch(j -> jobId.equals(j.jobId()) && j.hasCoverAudio() && j.hasAttacks()));
+
+        // 11. Test DELETE /api/v1/embed/{jobId}
+        restTemplate.delete(baseUrl + "/embed/" + jobId);
+        ResponseEntity<JobSummaryDto[]> jobsAfterDelete = restTemplate.getForEntity(
+                baseUrl + "/embed/jobs", JobSummaryDto[].class);
+        assertEquals(HttpStatus.OK, jobsAfterDelete.getStatusCode());
+        assertNotNull(jobsAfterDelete.getBody());
+        assertTrue(java.util.Arrays.stream(jobsAfterDelete.getBody()).noneMatch(j -> jobId.equals(j.jobId())));
     }
 }

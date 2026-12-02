@@ -9,4 +9,6 @@ import java.util.List;
 @Repository
 public interface AttackResultRepository extends JpaRepository<AttackResult, Long> {
     List<AttackResult> findByEmbeddingResultId(String embeddingResultId);
+    List<AttackResult> findByEmbeddingResultIdIn(List<String> embeddingResultIds);
+    void deleteByEmbeddingResultIdIn(List<String> embeddingResultIds);
 }

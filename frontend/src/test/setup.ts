@@ -11,6 +11,17 @@ if (typeof window !== 'undefined') {
     disconnect() {}
   };
 
+  if (typeof Blob !== 'undefined' && !Blob.prototype.arrayBuffer) {
+    Blob.prototype.arrayBuffer = function () {
+      return new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.onerror = () => reject(reader.error || new Error('Blob read failed'));
+        reader.readAsArrayBuffer(this);
+      });
+    };
+  }
+
   HTMLCanvasElement.prototype.getContext = () => {
     return {
       clearRect: () => {},
@@ -19,6 +30,9 @@ if (typeof window !== 'undefined') {
       fill: () => {},
       fillRect: () => {},
       stroke: () => {},
+      save: () => {},
+      restore: () => {},
+      scale: () => {},
     } as any;
   };
 }

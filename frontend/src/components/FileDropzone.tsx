@@ -1,5 +1,6 @@
-import React, { useRef, useState } from 'react';
-import { UploadCloud, FileAudio, FileImage, X } from 'lucide-react';
+import React, { useId, useRef, useState } from 'react';
+import { UploadCloud, FileAudio, FileImage, X, AlertCircle } from 'lucide-react';
+import { formatBytes } from '../lib/wavUtils';
 
 interface FileDropzoneProps {
   accept: string;
@@ -9,6 +10,7 @@ interface FileDropzoneProps {
   selectedFile: File | null;
   onFileSelect: (file: File | null) => void;
   maxSizeBytes?: number;
+  metaSummary?: string;
 }
 
 export const FileDropzone: React.FC<FileDropzoneProps> = ({
@@ -19,7 +21,9 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   selectedFile,
   onFileSelect,
   maxSizeBytes = 50 * 1024 * 1024,
+  metaSummary,
 }) => {
+  const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +41,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const validateAndSet = (file: File) => {
     setError(null);
     if (maxSizeBytes && file.size > maxSizeBytes) {
-      setError(`File exceeds max size (${(maxSizeBytes / (1024 * 1024)).toFixed(0)}MB)`);
+      setError(`File exceeds maximum allowed size (${(maxSizeBytes / (1024 * 1024)).toFixed(0)} MB).`);
       return;
     }
     onFileSelect(file);
@@ -63,57 +67,77 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   return (
     <div className="w-full">
       <input
+        id={inputId}
         ref={inputRef}
         type="file"
         accept={accept}
         onChange={handleChange}
-        className="hidden"
+        className="visually-hidden"
       />
 
       {selectedFile ? (
-        <div className="glass-card p-4 flex items-center justify-between border-cyan-500/40 bg-cyan-950/20">
+        <div className="rounded-xl p-4 flex items-center justify-between gap-3 border border-teal-200 bg-teal-50/70">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-cyan-500/20 text-cyan-400 flex items-center justify-center shrink-0">
-              <Icon className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-xl bg-white border border-teal-200 text-teal-700 flex items-center justify-center shrink-0 shadow-sm">
+              <Icon className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-medium text-white truncate">{selectedFile.name}</p>
-              <p className="text-xs text-slate-400 font-mono">
-                {(selectedFile.size / 1024).toFixed(1)} KB • {selectedFile.type || 'audio/wav'}
+              <p className="text-sm font-semibold text-slate-900 truncate">{selectedFile.name}</p>
+              <p className="text-xs text-slate-600 font-mono truncate tabular-nums">
+                {formatBytes(selectedFile.size)}
+                {metaSummary ? ` • ${metaSummary}` : ` • ${selectedFile.type || 'audio/wav'}`}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onFileSelect(null);
-              if (inputRef.current) inputRef.current.value = '';
-            }}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-950/30 transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-teal-800 hover:bg-teal-100/80 transition-colors"
+            >
+              Replace
+            </button>
+            <button
+              type="button"
+              aria-label={`Remove ${selectedFile.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onFileSelect(null);
+                setError(null);
+                if (inputRef.current) inputRef.current.value = '';
+              }}
+              className="p-2 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       ) : (
-        <div
-          onClick={() => inputRef.current?.click()}
+        <label
+          htmlFor={inputId}
           onDragEnter={handleDrag}
           onDragOver={handleDrag}
           onDragLeave={handleDrag}
           onDrop={handleDrop}
-          className={`border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-all duration-200 ${
+          className={`block border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-all duration-150 ${
             isDragging
-              ? 'border-cyan-400 bg-cyan-950/30 scale-[1.01]'
-              : 'border-slate-800 hover:border-slate-700 bg-dark-900/50 hover:bg-dark-900'
+              ? 'border-teal-600 bg-teal-50/80 ring-4 ring-teal-600/10'
+              : 'border-slate-300 hover:border-teal-600/60 bg-slate-50/80 hover:bg-white'
           }`}
         >
-          <div className="w-12 h-12 rounded-xl bg-dark-800 border border-slate-700 mx-auto flex items-center justify-center text-slate-400 group-hover:text-cyan-400 mb-3">
-            <UploadCloud className="w-6 h-6" />
+          <div className="w-11 h-11 rounded-xl bg-white border border-slate-200 shadow-sm mx-auto flex items-center justify-center text-teal-700 mb-3">
+            <UploadCloud className="w-5 h-5" aria-hidden="true" />
           </div>
-          <p className="text-sm font-medium text-slate-200">{label}</p>
-          <p className="text-xs text-slate-500 mt-1">{subtext}</p>
-          {error && <p className="text-xs text-rose-400 mt-2 font-medium">{error}</p>}
+          <span className="block text-sm font-semibold text-slate-800">{label}</span>
+          <span className="block text-xs text-slate-500 mt-1">{subtext}</span>
+        </label>
+      )}
+
+      {error && (
+        <div role="alert" className="mt-2 flex items-center gap-1.5 text-xs text-rose-700 font-medium">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
         </div>
       )}
     </div>

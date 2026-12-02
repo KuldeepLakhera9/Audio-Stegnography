@@ -29,7 +29,7 @@ public class QuantizationCompressionAttack implements AudioAttack {
 
     @Override
     public String getAttackName() {
-        return "Quantization Compression Proxy (" + targetBitDepth + "-bit MP3 stand-in)";
+        return "PCM Bit-Depth Quantization (" + targetBitDepth + "-bit)";
     }
 
     @Override

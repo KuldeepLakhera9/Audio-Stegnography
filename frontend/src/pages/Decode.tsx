@@ -1,12 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { FileDropzone } from '../components/FileDropzone';
 import { WaveformPlayer } from '../components/WaveformPlayer';
 import { apiClient } from '../lib/apiClient';
 import { useStegoStore } from '../store/useStegoStore';
-import { EmbeddingMethod, DecodeResponse } from '../lib/types';
+import { useDocumentTitle } from '../lib/useDocumentTitle';
+import { EmbeddingMethod } from '../lib/types';
 import {
   Shield,
-  Lock,
   CheckCircle2,
   AlertCircle,
   Copy,
@@ -17,33 +17,62 @@ import {
   FileText,
   ImageIcon,
   Sparkles,
+  Loader2,
 } from 'lucide-react';
 
 export const Decode: React.FC = () => {
-  const { currentJobId, latestResult, lastDecodedResult, setLastDecodedResult } = useStegoStore();
+  useDocumentTitle('Stego Decoder');
+  const passwordId = useId();
+  const methodId = useId();
+
+  const {
+    currentJobId,
+    latestResult,
+    lastDecodedResult,
+    setLastDecodedResult,
+    stagedDecode,
+    setStagedDecode,
+    lastUsedPassword,
+  } = useStegoStore();
 
   const [stegoAudio, setStegoAudio] = useState<File | null>(null);
-  const [password, setPassword] = useState('StegoRLSecurePass#2026');
+  const [password, setPassword] = useState(lastUsedPassword || '');
   const [showPassword, setShowPassword] = useState(false);
-  const [method, setMethod] = useState<EmbeddingMethod>('RL_ADAPTIVE');
+  const [method, setMethod] = useState<'RL_ADAPTIVE' | 'FIXED_LSB'>('RL_ADAPTIVE');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isLoadingSessionAudio, setIsLoadingSessionAudio] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Helper to load stego audio directly from the latest session job
-  const handleLoadLatestStego = async () => {
-    if (!currentJobId) return;
+  const handleLoadSessionAudio = async (
+    targetJobId: string,
+    targetMethod: 'RL_ADAPTIVE' | 'FIXED_LSB',
+    suggestedPwd?: string
+  ) => {
+    setIsLoadingSessionAudio(true);
+    setErrorMessage(null);
     try {
-      setErrorMessage(null);
-      const res = await fetch(`/api/v1/embed/${currentJobId}/download/RL_ADAPTIVE`);
-      if (!res.ok) throw new Error('Could not fetch stego file from active session');
-      const blob = await res.blob();
-      const file = new File([blob], `stego_${currentJobId}_rl.wav`, { type: 'audio/wav' });
+      const file = await apiClient.fetchAudioAsFile(targetJobId, targetMethod);
       setStegoAudio(file);
+      setMethod(targetMethod);
+      if (suggestedPwd) {
+        setPassword(suggestedPwd);
+      }
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to auto-load latest stego audio');
+      setErrorMessage(err.message || 'Could not retrieve stego audio from the selected session.');
+    } finally {
+      setIsLoadingSessionAudio(false);
     }
   };
+
+  // Auto-load staged handoff when navigating from Encoder -> Verify in Decoder
+  useEffect(() => {
+    if (stagedDecode) {
+      const transfer = stagedDecode;
+      setStagedDecode(null);
+      handleLoadSessionAudio(transfer.jobId, transfer.method, transfer.suggestedPassword);
+    }
+  }, [stagedDecode, setStagedDecode]);
 
   const handleStartDecoding = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,7 +80,7 @@ export const Decode: React.FC = () => {
       setErrorMessage('Please provide a stego WAV audio file.');
       return;
     }
-    if (!password) {
+    if (!password.trim()) {
       setErrorMessage('Please provide the decryption password.');
       return;
     }
@@ -71,7 +100,7 @@ export const Decode: React.FC = () => {
       setErrorMessage(
         err.response?.data?.message ||
           err.message ||
-          'Failed to extract or decrypt stego payload. Verify the password and embedding method.'
+          'Failed to extract or decrypt stego payload. Verify the password and extraction method.'
       );
     } finally {
       setIsSubmitting(false);
@@ -84,40 +113,78 @@ export const Decode: React.FC = () => {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const hasRlInJob = Boolean(latestResult?.results?.some((r) => r.method === 'RL_ADAPTIVE'));
+  const hasFixedInJob = Boolean(latestResult?.results?.some((r) => r.method === 'FIXED_LSB'));
+
   return (
-    <div className="max-w-5xl mx-auto px-4 py-8 space-y-10">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       <div>
-        <h1 className="text-3xl font-bold font-display text-white tracking-tight">Stego Extraction & Decryption</h1>
-        <p className="text-sm text-slate-400 mt-1">
-          Recovers encrypted payloads using Inverse DWT Sub-band reconstruction and AES-256-GCM authentication
+        <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-teal-700">
+          Inverse DWT &amp; AEAD Authentication
+        </span>
+        <h1 className="text-2xl sm:text-3xl font-bold font-display text-slate-900 tracking-tight mt-0.5">
+          Stego Extraction &amp; Decryption
+        </h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Reconstructs embedded bitstreams via Inverse Integer Haar DWT, verifies CRC32 framing, and decrypts via AES-256-GCM
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Form Panel */}
-        <div className="lg:col-span-5 space-y-6">
-          <form onSubmit={handleStartDecoding} className="glass-card p-6 space-y-6">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                  Stego Audio File (WAV)
-                </label>
-                {currentJobId && (
-                  <button
-                    type="button"
-                    onClick={handleLoadLatestStego}
-                    className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1 font-mono transition-colors"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Use Encoded Session WAV</span>
-                  </button>
+      {/* Session Quick-Load Handoff Strip */}
+      {currentJobId && (
+        <div className="premium-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-teal-50/50 border-teal-200">
+          <div className="flex items-center gap-2.5 text-xs text-slate-700">
+            <Sparkles className="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
+            <span>
+              Active session <strong className="font-mono text-slate-900">{currentJobId.slice(0, 8)}</strong> is
+              available for direct verification:
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(hasRlInJob || !latestResult) && (
+              <button
+                type="button"
+                disabled={isLoadingSessionAudio}
+                onClick={() => handleLoadSessionAudio(currentJobId, 'RL_ADAPTIVE', lastUsedPassword || undefined)}
+                className="btn-primary px-3 py-1.5 min-h-[34px] text-xs"
+              >
+                {isLoadingSessionAudio ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-              </div>
+                <span>Load RL-Adaptive WAV</span>
+              </button>
+            )}
+
+            {hasFixedInJob && (
+              <button
+                type="button"
+                disabled={isLoadingSessionAudio}
+                onClick={() => handleLoadSessionAudio(currentJobId, 'FIXED_LSB', lastUsedPassword || undefined)}
+                className="btn-secondary px-3 py-1.5 min-h-[34px] text-xs"
+              >
+                <span>Load Fixed LSB WAV</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Form Panel */}
+        <div className="lg:col-span-5 space-y-5">
+          <form onSubmit={handleStartDecoding} className="premium-card p-5 sm:p-6 space-y-5" noValidate>
+            <div className="space-y-2">
+              <span className="text-xs font-semibold text-slate-700 uppercase tracking-wider block">
+                Stego Audio File (WAV)
+              </span>
 
               <FileDropzone
                 accept="audio/wav,audio/x-wav,.wav"
                 label="Click or drop stego WAV audio"
-                subtext="Must contain StegoRL or Fixed LSB embedded data"
+                subtext="Must contain StegoRL DWT or Fixed 1-bit LSB embedded data"
                 iconType="audio"
                 selectedFile={stegoAudio}
                 onFileSelect={setStegoAudio}
@@ -125,61 +192,75 @@ export const Decode: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider block">
+              <label htmlFor={passwordId} className="text-xs font-semibold text-slate-700 uppercase tracking-wider block">
                 Decryption Password
               </label>
               <div className="relative">
                 <input
+                  id={passwordId}
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter secret decryption key..."
-                  className="input-field pr-10 font-mono text-xs"
+                  autoComplete="current-password"
+                  placeholder="Enter decryption key..."
+                  className="input-field pr-11 font-mono text-xs"
+                  required
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-200 transition-colors"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-pressed={showPassword}
+                  aria-label={showPassword ? 'Hide decryption password' : 'Show decryption password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
                 >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                 </button>
               </div>
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider block">
+              <label htmlFor={methodId} className="text-xs font-semibold text-slate-700 uppercase tracking-wider block">
                 Extraction Method
               </label>
               <select
+                id={methodId}
                 value={method}
-                onChange={(e) => setMethod(e.target.value as EmbeddingMethod)}
+                onChange={(e) => setMethod(e.target.value as 'RL_ADAPTIVE' | 'FIXED_LSB')}
                 className="input-field font-mono text-xs cursor-pointer"
               >
-                <option value="RL_ADAPTIVE">RL_ADAPTIVE (Q-Learning DWT Wavelet Sub-bands)</option>
-                <option value="FIXED_LSB">FIXED_LSB (Standard Time-Domain 1-Bit LSB)</option>
+                <option value="RL_ADAPTIVE">RL_ADAPTIVE (Q-Learning DWT Sub-bands)</option>
+                <option value="FIXED_LSB">FIXED_LSB (Time-Domain 1-Bit Baseline)</option>
               </select>
             </div>
 
             {errorMessage && (
-              <div className="p-3 rounded-lg bg-rose-950/30 border border-rose-800/60 text-xs text-rose-300 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{errorMessage}</span>
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1"
+              >
+                <div className="flex items-start gap-2 font-semibold">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" aria-hidden="true" />
+                  <span>{errorMessage}</span>
+                </div>
+                <p className="text-[11px] text-rose-700 pl-6">
+                  Ensure the selected extraction method matches how the file was encoded and verify your passphrase.
+                </p>
               </div>
             )}
 
             <button
               type="submit"
               disabled={isSubmitting}
-              className="btn-primary w-full py-3 text-sm font-semibold tracking-wide"
+              className="btn-primary w-full py-3 text-sm font-semibold"
             >
               {isSubmitting ? (
                 <>
-                  <div className="w-4 h-4 border-2 border-dark-950 border-t-transparent rounded-full animate-spin" />
-                  <span>Extracting & Decrypting...</span>
+                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" aria-hidden="true" />
+                  <span>Extracting &amp; Decrypting...</span>
                 </>
               ) : (
                 <>
-                  <Shield className="w-4 h-4" />
+                  <Shield className="w-4 h-4" aria-hidden="true" />
                   <span>Extract Secret Payload</span>
                 </>
               )}
@@ -189,63 +270,66 @@ export const Decode: React.FC = () => {
           {stegoAudio && (
             <WaveformPlayer
               file={stegoAudio}
-              title="Stego Audio Preview"
+              title="Loaded Stego Audio"
+              badge={method === 'RL_ADAPTIVE' ? 'RL + DWT' : 'Fixed LSB'}
               subtitle={stegoAudio.name}
-              accentColor="#06b6d4"
+              accentColor="#0f766e"
             />
           )}
         </div>
 
-        {/* Extracted Secret View */}
+        {/* Extracted Secret Output */}
         <div className="lg:col-span-7 space-y-6">
           {lastDecodedResult ? (
-            <div className="glass-card p-6 space-y-6 border-emerald-500/30 bg-emerald-950/10">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+            <div className="premium-card p-6 space-y-6 border-emerald-200 bg-gradient-to-b from-emerald-50/40 to-white">
+              <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200/80">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-                    <CheckCircle2 className="w-6 h-6" />
+                  <div className="w-11 h-11 rounded-xl bg-emerald-100 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
                   </div>
                   <div>
-                    <h3 className="text-base font-semibold text-white">Payload Successfully Recovered</h3>
-                    <p className="text-xs text-emerald-400/90 font-mono">100% Bit-Perfect & Authenticated</p>
+                    <h2 className="text-base font-bold text-slate-900">Payload Successfully Recovered</h2>
+                    <p className="text-xs text-emerald-800 font-mono">
+                      100% Bit-Perfect • AES-256-GCM AEAD Verified
+                    </p>
                   </div>
                 </div>
 
                 <div className="text-right">
-                  <span className="text-[10px] uppercase font-mono tracking-wider text-slate-400 block">Type</span>
-                  <span className="text-xs font-semibold text-white px-2 py-0.5 rounded bg-dark-900 border border-slate-800 font-mono">
+                  <span className="text-[10px] uppercase font-mono tracking-wider text-slate-500 block">Payload Type</span>
+                  <span className="inline-block mt-0.5 text-xs font-semibold text-slate-900 px-2.5 py-0.5 rounded-md bg-slate-100 border border-slate-200 font-mono">
                     {lastDecodedResult.secretType}
                   </span>
                 </div>
               </div>
 
-              {/* SHA-256 Checksum Badge */}
-              <div className="p-3 rounded-lg bg-dark-900/80 border border-slate-800 space-y-1">
-                <span className="text-[10px] uppercase font-mono tracking-wider text-slate-400">
-                  SHA-256 Plaintext Hash
+              {/* SHA-256 Checksum */}
+              <div className="surface-well p-3.5 space-y-1">
+                <span className="text-[10px] uppercase font-mono font-semibold tracking-wider text-slate-500">
+                  SHA-256 Plaintext Digest
                 </span>
-                <p className="font-mono text-xs text-cyan-300 break-all">{lastDecodedResult.sha256Checksum}</p>
+                <p className="font-mono text-xs text-teal-800 break-all">{lastDecodedResult.sha256Checksum}</p>
               </div>
 
               {/* Text Payload Display */}
               {lastDecodedResult.secretType === 'TEXT' && lastDecodedResult.textPayload && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                      <FileText className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>Decrypted Secret Text</span>
+                    <span className="text-xs font-semibold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+                      <span>Decrypted Secret Message</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => handleCopyText(lastDecodedResult.textPayload || '')}
-                      className="text-xs text-slate-400 hover:text-white flex items-center gap-1 font-mono transition-colors"
+                      className="btn-subtle px-2.5 py-1 min-h-[30px] text-xs font-mono"
                     >
-                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                       <span>{copied ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-dark-900 border border-slate-800 font-mono text-sm text-slate-100 whitespace-pre-wrap leading-relaxed">
+                  <div className="p-4 rounded-xl bg-slate-900 text-slate-50 font-mono text-sm whitespace-pre-wrap leading-relaxed shadow-inner">
                     {lastDecodedResult.textPayload}
                   </div>
                 </div>
@@ -254,43 +338,49 @@ export const Decode: React.FC = () => {
               {/* Image Payload Display */}
               {lastDecodedResult.secretType === 'IMAGE' && lastDecodedResult.imageBase64 && (
                 <div className="space-y-3">
-                  <span className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                    <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="text-xs font-semibold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
                     <span>Decrypted Secret Image</span>
                   </span>
 
-                  <div className="p-4 rounded-xl bg-dark-900 border border-slate-800 text-center">
+                  <div className="surface-well p-5 text-center space-y-4">
                     <img
                       src={`data:${lastDecodedResult.mimeType || 'image/png'};base64,${lastDecodedResult.imageBase64}`}
-                      alt="Decrypted Stego Image"
-                      className="max-h-72 max-w-full mx-auto rounded-lg shadow-xl"
+                      alt="Decrypted secret image payload"
+                      className="max-h-72 max-w-full mx-auto rounded-lg shadow-card border border-slate-200 bg-white"
                     />
 
-                    <a
-                      href={`data:${lastDecodedResult.mimeType || 'image/png'};base64,${lastDecodedResult.imageBase64}`}
-                      download="decrypted_secret_image.png"
-                      className="btn-secondary mt-4 text-xs"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Download Recovered Image</span>
-                    </a>
+                    <div>
+                      <a
+                        href={`data:${lastDecodedResult.mimeType || 'image/png'};base64,${lastDecodedResult.imageBase64}`}
+                        download="decrypted_secret_image.png"
+                        className="btn-secondary text-xs inline-flex"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Download Recovered Image</span>
+                      </a>
+                    </div>
                   </div>
                 </div>
               )}
 
-              <p className="text-xs text-slate-400 leading-relaxed">
-                The extraction algorithm verified the stego packet magic identifier, payload length, and CRC32 checksum before verifying the AES-256-GCM authentication tag, ensuring that no bits were flipped or tampered.
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Extraction verified the <code className="font-mono text-slate-800">STEG</code> packet magic marker,
+                payload byte length, and CRC32 integrity checksum prior to validating the AES-256-GCM authentication tag.
               </p>
             </div>
           ) : (
-            <div className="glass-card p-12 text-center space-y-4">
-              <div className="w-14 h-14 rounded-2xl bg-dark-900 border border-slate-800 mx-auto flex items-center justify-center text-slate-500">
-                <Shield className="w-7 h-7" />
+            <div className="premium-card p-10 sm:p-14 text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 mx-auto flex items-center justify-center text-teal-700">
+                <Shield className="w-7 h-7" aria-hidden="true" />
               </div>
-              <h3 className="text-base font-semibold text-white">No Decoded Payload</h3>
-              <p className="text-xs text-slate-400 max-w-sm mx-auto leading-relaxed">
-                Upload a stego audio WAV file or click &ldquo;Use Encoded Session WAV&rdquo; if you just generated one in the Encoder.
-              </p>
+              <div className="space-y-1.5">
+                <h2 className="text-base font-bold text-slate-900">Awaiting Stego Audio Verification</h2>
+                <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                  Upload any stego WAV file on the left, or load your active session output above to verify bit-perfect
+                  decryption.
+                </p>
+              </div>
             </div>
           )}
         </div>

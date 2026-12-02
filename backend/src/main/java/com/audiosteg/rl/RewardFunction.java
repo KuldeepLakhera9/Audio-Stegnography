@@ -39,8 +39,8 @@ public class RewardFunction {
 
         // 3. Detectability Penalty (higher strength in low-energy or tonal frames is easily flagged by steganalysis)
         double detectability = classifierDetectabilityProxy;
-        if (detectability <= 0.0) {
-            // Stand-in heuristic proxy if classifier is not yet invoked for this exact frame
+        if (detectability < 0.0) {
+            // Acoustic vulnerability estimate when classifier probability is not precomputed
             double vulnerability = 1.0 / (1.0 + 4.0 * features.rmsEnergy() + 2.0 * features.spectralFlatness());
             detectability = (strength / 4.0) * vulnerability * ((band == DwtBand.APPROXIMATION) ? 1.4 : 0.8);
             detectability = Math.min(1.0, Math.max(0.0, detectability));

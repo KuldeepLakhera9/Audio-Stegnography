@@ -14,6 +14,8 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.File;
+import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/embed")
@@ -25,6 +27,17 @@ public class EmbeddingController {
     public EmbeddingController(AudioSteganographyService steganographyService, AttackSimulationService attackService) {
         this.steganographyService = steganographyService;
         this.attackService = attackService;
+    }
+
+    @GetMapping("/jobs")
+    public ResponseEntity<List<JobSummaryDto>> listRecentJobs() {
+        return ResponseEntity.ok(steganographyService.getRecentJobs());
+    }
+
+    @DeleteMapping("/{jobId}")
+    public ResponseEntity<Map<String, Object>> deleteJob(@PathVariable("jobId") String jobId) {
+        steganographyService.deleteJob(jobId);
+        return ResponseEntity.ok(Map.of("deleted", true, "jobId", jobId));
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -64,6 +77,11 @@ public class EmbeddingController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.getName() + "\"")
                 .contentType(MediaType.parseMediaType("audio/wav"))
                 .body(resource);
+    }
+
+    @GetMapping("/{jobId}/attacks")
+    public ResponseEntity<AttackComparisonResponse> getAttacks(@PathVariable("jobId") String jobId) {
+        return ResponseEntity.ok(attackService.getAttacksForJob(jobId));
     }
 
     @PostMapping("/{jobId}/attacks")

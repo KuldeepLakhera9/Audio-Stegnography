@@ -5,15 +5,20 @@ import com.audiosteg.dsp.embedding.AdaptiveDwtLsbEmbedder;
 import com.audiosteg.dsp.embedding.FixedLsbBaselineEmbedder;
 import com.audiosteg.dsp.features.FrameFeatureExtractor;
 import com.audiosteg.dsp.features.FrameFeatureExtractor.AudioFrameFeatures;
+import com.audiosteg.dsp.wavelet.HaarDWT;
 import com.audiosteg.dto.*;
 import com.audiosteg.entity.*;
 import com.audiosteg.metrics.AudioQualityMetrics;
 import com.audiosteg.metrics.BitErrorRateCalculator;
 import com.audiosteg.metrics.CapacityCalculator;
+import com.audiosteg.repository.AttackResultRepository;
 import com.audiosteg.repository.EmbeddingJobRepository;
 import com.audiosteg.repository.EmbeddingResultRepository;
 import com.audiosteg.repository.FrameActionRepository;
+import com.audiosteg.repository.QTableSnapshotRepository;
+import com.audiosteg.rl.DwtBand;
 import com.audiosteg.rl.QLearningAgent;
+import com.audiosteg.rl.RLAction;
 import com.audiosteg.rl.StateDiscretizer;
 import com.audiosteg.security.AesGcmCryptoService;
 import com.audiosteg.steganalysis.SteganalysisClassifier;
@@ -46,9 +51,12 @@ public class AudioSteganographyService {
     private final EmbeddingJobRepository jobRepository;
     private final EmbeddingResultRepository resultRepository;
     private final FrameActionRepository frameActionRepository;
+    private final AttackResultRepository attackResultRepository;
+    private final QTableSnapshotRepository qTableSnapshotRepository;
     private final AesGcmCryptoService cryptoService;
     private final AdaptiveDwtLsbEmbedder adaptiveEmbedder;
     private final FixedLsbBaselineEmbedder baselineEmbedder;
+    private final HaarDWT haarDWT;
     private final FrameFeatureExtractor featureExtractor;
     private final QLearningAgent qLearningAgent;
     private final AudioQualityMetrics qualityMetrics;
@@ -64,9 +72,12 @@ public class AudioSteganographyService {
             EmbeddingJobRepository jobRepository,
             EmbeddingResultRepository resultRepository,
             FrameActionRepository frameActionRepository,
+            AttackResultRepository attackResultRepository,
+            QTableSnapshotRepository qTableSnapshotRepository,
             AesGcmCryptoService cryptoService,
             AdaptiveDwtLsbEmbedder adaptiveEmbedder,
             FixedLsbBaselineEmbedder baselineEmbedder,
+            HaarDWT haarDWT,
             FrameFeatureExtractor featureExtractor,
             QLearningAgent qLearningAgent,
             AudioQualityMetrics qualityMetrics,
@@ -77,9 +88,12 @@ public class AudioSteganographyService {
         this.jobRepository = jobRepository;
         this.resultRepository = resultRepository;
         this.frameActionRepository = frameActionRepository;
+        this.attackResultRepository = attackResultRepository;
+        this.qTableSnapshotRepository = qTableSnapshotRepository;
         this.cryptoService = cryptoService;
         this.adaptiveEmbedder = adaptiveEmbedder;
         this.baselineEmbedder = baselineEmbedder;
+        this.haarDWT = haarDWT;
         this.featureExtractor = featureExtractor;
         this.qLearningAgent = qLearningAgent;
         this.qualityMetrics = qualityMetrics;
@@ -168,7 +182,15 @@ public class AudioSteganographyService {
         WavAudioHelper.AudioData audioData = WavAudioHelper.readWav(new ByteArrayInputStream(coverAudioBytes));
         int[] coverSamples = audioData.samples();
         int sampleRate = (int) audioData.format().getSampleRate();
-        double durationSeconds = (sampleRate > 0) ? ((double) coverSamples.length / sampleRate) : 0.0;
+        int channels = Math.max(1, audioData.format().getChannels());
+        double durationSeconds = (sampleRate > 0) ? ((double) coverSamples.length / (sampleRate * channels)) : 0.0;
+
+        // Persist normalized 16-bit PCM cover audio for A/B waveform playback & session recovery
+        String coverFilePath = storageBaseDir + File.separator + "cover_" + jobId + ".wav";
+        byte[] coverWavBytes = WavAudioHelper.writeWav(coverSamples, audioData.format());
+        try (FileOutputStream fos = new FileOutputStream(coverFilePath)) {
+            fos.write(coverWavBytes);
+        }
 
         EmbeddingJob job = jobRepository.findById(jobId)
                 .orElseThrow(() -> new IllegalStateException("Job not found: " + jobId));
@@ -181,30 +203,58 @@ public class AudioSteganographyService {
         activeJobProgress.put(jobId, new JobProgress(JobStatus.PROCESSING, 0.28, "Deriving AES-256 keys & encrypting payload", null));
         byte[] encryptedPayload = cryptoService.encrypt(rawSecretBytes, password);
 
-        // 2. Acoustic Feature Extraction & RL Training
-        activeJobProgress.put(jobId, new JobProgress(JobStatus.PROCESSING, 0.45, "Extracting audio features & training Q-Learning agent", null));
-
-        int numFrames = coverSamples.length / AdaptiveDwtLsbEmbedder.FRAME_SIZE;
-        List<AudioFrameFeatures> frameFeaturesList = new ArrayList<>(numFrames);
-        for (int f = 0; f < numFrames; f++) {
-            int start = f * AdaptiveDwtLsbEmbedder.FRAME_SIZE;
-            int[] frame = Arrays.copyOfRange(coverSamples, start, start + AdaptiveDwtLsbEmbedder.FRAME_SIZE);
-            frameFeaturesList.add(featureExtractor.extractFeatures(frame, sampleRate));
-        }
-
-        // Clone agent for this job or reset
-        QLearningAgent agent = new QLearningAgent(new StateDiscretizer(), new com.audiosteg.rl.RewardFunction());
-        agent.trainOnAudioFrames(frameFeaturesList, 25, progress -> {
-            double overallProgress = 0.45 + (progress * 0.20);
-            activeJobProgress.put(jobId, new JobProgress(JobStatus.PROCESSING, overallProgress,
-                    String.format("Training tabular Q-Learning agent (%.0f%%)", progress * 100), null));
-        });
-
-        // 3. Adaptive DWT+LSB Embedding
+        // 2. Acoustic Feature Extraction & RL Training (only when RL_ADAPTIVE or BOTH is requested)
         List<EmbeddingResult> createdResults = new ArrayList<>();
         List<FrameAction> frameActionEntities = new ArrayList<>();
 
         if (method == EmbeddingMethod.RL_ADAPTIVE || method == EmbeddingMethod.BOTH) {
+            activeJobProgress.put(jobId, new JobProgress(JobStatus.PROCESSING, 0.40, "Extracting frame acoustics & scoring ML detectability", null));
+
+            int numFrames = coverSamples.length / AdaptiveDwtLsbEmbedder.FRAME_SIZE;
+            List<AudioFrameFeatures> frameFeaturesList = new ArrayList<>(numFrames);
+            double[][] detectabilityMatrix = new double[numFrames][RLAction.TOTAL_ACTIONS];
+
+            for (int f = 0; f < numFrames; f++) {
+                int start = f * AdaptiveDwtLsbEmbedder.FRAME_SIZE;
+                int[] frame = Arrays.copyOfRange(coverSamples, start, start + AdaptiveDwtLsbEmbedder.FRAME_SIZE);
+                frameFeaturesList.add(featureExtractor.extractFeatures(frame, sampleRate));
+
+                HaarDWT.IntDwtDecomposition decomp = haarDWT.forwardInteger(frame);
+                for (int a = 0; a < RLAction.TOTAL_ACTIONS; a++) {
+                    RLAction act = RLAction.fromId(a);
+                    int[] approx = decomp.approx().clone();
+                    int[] detail = decomp.detail().clone();
+                    int[] band = (act.band() == DwtBand.DETAIL) ? detail : approx;
+                    int mask = (1 << act.strength()) - 1;
+                    int offset = (act.band() == DwtBand.DETAIL) ? 0 : 3;
+                    for (int k = offset; k < band.length; k++) {
+                        // Deterministic pseudo-random ciphertext bit pattern for classifier evaluation
+                        int cipherPattern = ((k * 1103515245 + 12345) >>> 16) & mask;
+                        band[k] = (band[k] & ~mask) | cipherPattern;
+                    }
+                    int[] simulatedFrame = haarDWT.inverseInteger(approx, detail);
+                    detectabilityMatrix[f][a] = steganalysisClassifier.predictDetectabilityForFrame(simulatedFrame);
+                }
+            }
+
+            QLearningAgent agent = new QLearningAgent(new StateDiscretizer(), new com.audiosteg.rl.RewardFunction());
+            qTableSnapshotRepository.findTopByOrderByCreatedAtDesc().ifPresent(snapshot -> {
+                try {
+                    agent.deserializeQTable(snapshot.getQtableJson());
+                } catch (Exception ignored) {
+                    agent.resetQTable();
+                }
+            });
+
+            agent.trainOnAudioFrames(frameFeaturesList, detectabilityMatrix, 25, progress -> {
+                double overallProgress = 0.45 + (progress * 0.20);
+                activeJobProgress.put(jobId, new JobProgress(JobStatus.PROCESSING, overallProgress,
+                        String.format("Training tabular Q-Learning agent (%.0f%%)", progress * 100), null));
+            });
+
+            qTableSnapshotRepository.save(new QTableSnapshot(agent.serializeQTable()));
+
+            // 3. Adaptive DWT+LSB Embedding
             activeJobProgress.put(jobId, new JobProgress(JobStatus.PROCESSING, 0.70, "Executing Adaptive DWT+LSB embedding", null));
             AdaptiveDwtLsbEmbedder.EmbeddingResultData rlEmbedResult = adaptiveEmbedder.embed(coverSamples, encryptedPayload, agent, sampleRate);
 
@@ -214,9 +264,15 @@ public class AudioSteganographyService {
                 fos.write(rlWavBytes);
             }
 
-            // Quality metrics
+            // Quality metrics & effective channel capacity under learned RL policy
             AudioQualityMetrics.MetricsResult m = qualityMetrics.calculate(coverSamples, rlEmbedResult.stegoSamples());
-            double capacityBps = capacityCalculator.calculate(rlEmbedResult.totalBitsEmbedded(), coverSamples.length, sampleRate).bitsPerSecond();
+            long rlChannelCapacityBits = 0L;
+            for (AdaptiveDwtLsbEmbedder.FrameDecision fd : rlEmbedResult.frameDecisions()) {
+                int usableCoeffs = (fd.band() == DwtBand.DETAIL) ? (AdaptiveDwtLsbEmbedder.FRAME_SIZE / 2)
+                        : ((AdaptiveDwtLsbEmbedder.FRAME_SIZE / 2) - 3);
+                rlChannelCapacityBits += (long) usableCoeffs * fd.strength();
+            }
+            double capacityBps = capacityCalculator.calculate(rlChannelCapacityBits, coverSamples.length, sampleRate, channels).bitsPerSecond();
             double steganalysis = steganalysisClassifier.evaluateAudioDetectability(rlEmbedResult.stegoSamples());
 
             EmbeddingResult res = new EmbeddingResult(UUID.randomUUID().toString(), job, EmbeddingMethod.RL_ADAPTIVE);
@@ -251,8 +307,8 @@ public class AudioSteganographyService {
             }
 
             AudioQualityMetrics.MetricsResult m = qualityMetrics.calculate(coverSamples, fixedStegoSamples);
-            int totalFixedBits = encryptedPayload.length * 8 + com.audiosteg.dsp.embedding.StegoPayloadProtocol.HEADER_OVERHEAD_BYTES * 8;
-            double capacityBps = capacityCalculator.calculate(totalFixedBits, coverSamples.length, sampleRate).bitsPerSecond();
+            long fixedChannelCapacityBits = coverSamples.length;
+            double capacityBps = capacityCalculator.calculate(fixedChannelCapacityBits, coverSamples.length, sampleRate, channels).bitsPerSecond();
             double steganalysis = steganalysisClassifier.evaluateAudioDetectability(fixedStegoSamples);
 
             EmbeddingResult res = new EmbeddingResult(UUID.randomUUID().toString(), job, EmbeddingMethod.FIXED_LSB);
@@ -396,71 +452,154 @@ public class AudioSteganographyService {
     }
 
     public ExplainabilityResponse getExplainability(String jobId) {
+        if (!jobRepository.existsById(jobId)) {
+            throw new IllegalArgumentException("Job not found: " + jobId);
+        }
         List<EmbeddingResult> results = resultRepository.findByJobId(jobId);
         EmbeddingResult rlResult = results.stream().filter(r -> r.getMethod() == EmbeddingMethod.RL_ADAPTIVE).findFirst().orElse(null);
         EmbeddingResult fixedResult = results.stream().filter(r -> r.getMethod() == EmbeddingMethod.FIXED_LSB).findFirst().orElse(null);
 
-        double rlScore = (rlResult != null && rlResult.getSteganalysisScore() != null) ? rlResult.getSteganalysisScore() : 0.22;
-        double fixedScore = (fixedResult != null && fixedResult.getSteganalysisScore() != null) ? fixedResult.getSteganalysisScore() : 0.48;
+        Double rlScore = (rlResult != null) ? rlResult.getSteganalysisScore() : null;
+        Double fixedScore = (fixedResult != null) ? fixedResult.getSteganalysisScore() : null;
 
         Map<String, Double> importances = steganalysisClassifier.getFeatureImportances();
         String summary = steganalysisClassifier.generateExplanation(rlScore, fixedScore, importances);
 
-        // Compute policy distribution from recorded frame actions
+        // Compute policy distribution strictly from recorded frame actions
         List<FrameAction> actions = frameActionRepository.findByJobIdOrderByFrameIndexAsc(jobId);
-        int totalFrames = actions.size();
-        int detailCount = 0;
-        double sumStrength = 0.0;
-        double quietStrengthSum = 0.0;
-        int quietCount = 0;
-        double loudStrengthSum = 0.0;
-        int loudCount = 0;
+        ExplainabilityResponse.PolicyDistribution policy = null;
 
-        for (FrameAction fa : actions) {
-            sumStrength += fa.getChosenStrength();
-            if ("DETAIL".equalsIgnoreCase(fa.getChosenBand())) {
-                detailCount++;
-            }
-            try {
-                AudioFrameFeatures f = objectMapper.readValue(fa.getFeatureVectorJson(), AudioFrameFeatures.class);
-                if (f.rmsEnergy() < 0.10) {
-                    quietStrengthSum += fa.getChosenStrength();
-                    quietCount++;
-                } else {
-                    loudStrengthSum += fa.getChosenStrength();
-                    loudCount++;
+        if (!actions.isEmpty()) {
+            int totalFrames = actions.size();
+            int detailCount = 0;
+            double sumStrength = 0.0;
+            double quietStrengthSum = 0.0;
+            int quietCount = 0;
+            double loudStrengthSum = 0.0;
+            int loudCount = 0;
+
+            for (FrameAction fa : actions) {
+                sumStrength += fa.getChosenStrength();
+                if ("DETAIL".equalsIgnoreCase(fa.getChosenBand())) {
+                    detailCount++;
                 }
-            } catch (Exception ignored) {}
+                try {
+                    AudioFrameFeatures f = objectMapper.readValue(fa.getFeatureVectorJson(), AudioFrameFeatures.class);
+                    if (f.rmsEnergy() < 0.10) {
+                        quietStrengthSum += fa.getChosenStrength();
+                        quietCount++;
+                    } else {
+                        loudStrengthSum += fa.getChosenStrength();
+                        loudCount++;
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            double percentDetail = detailCount * 100.0 / totalFrames;
+            double percentApprox = 100.0 - percentDetail;
+            Double avgQuiet = (quietCount > 0) ? (Math.round((quietStrengthSum / quietCount) * 10.0) / 10.0) : null;
+            Double avgLoud = (loudCount > 0) ? (Math.round((loudStrengthSum / loudCount) * 10.0) / 10.0) : null;
+            double overallAvg = sumStrength / totalFrames;
+
+            policy = new ExplainabilityResponse.PolicyDistribution(
+                    Math.round(percentDetail * 10.0) / 10.0,
+                    Math.round(percentApprox * 10.0) / 10.0,
+                    avgQuiet,
+                    avgLoud,
+                    Math.round(overallAvg * 10.0) / 10.0
+            );
         }
 
-        double percentDetail = (totalFrames > 0) ? (detailCount * 100.0 / totalFrames) : 68.0;
-        double percentApprox = 100.0 - percentDetail;
-        double avgQuiet = (quietCount > 0) ? (quietStrengthSum / quietCount) : 1.2;
-        double avgLoud = (loudCount > 0) ? (loudStrengthSum / loudCount) : 2.8;
-        double overallAvg = (totalFrames > 0) ? (sumStrength / totalFrames) : 2.1;
-
-        ExplainabilityResponse.PolicyDistribution policy = new ExplainabilityResponse.PolicyDistribution(
-                Math.round(percentDetail * 10.0) / 10.0,
-                Math.round(percentApprox * 10.0) / 10.0,
-                Math.round(avgQuiet * 10.0) / 10.0,
-                Math.round(avgLoud * 10.0) / 10.0,
-                Math.round(overallAvg * 10.0) / 10.0
-        );
+        Double rlResistance = (rlScore != null) ? Math.round((1.0 - rlScore) * 1000.0) / 10.0 : null;
+        Double fixedResistance = (fixedScore != null) ? Math.round((1.0 - fixedScore) * 1000.0) / 10.0 : null;
 
         return new ExplainabilityResponse(
                 jobId,
                 rlScore,
                 fixedScore,
-                Math.round((1.0 - rlScore) * 1000.0) / 10.0,
-                Math.round((1.0 - fixedScore) * 1000.0) / 10.0,
+                rlResistance,
+                fixedResistance,
                 importances,
                 summary,
                 policy
         );
     }
 
+    @Transactional(readOnly = true)
+    public List<JobSummaryDto> getRecentJobs() {
+        List<EmbeddingJob> jobs = jobRepository.findTop25ByOrderByCreatedAtDesc();
+        List<JobSummaryDto> summaries = new ArrayList<>(jobs.size());
+
+        for (EmbeddingJob job : jobs) {
+            List<EmbeddingResult> results = resultRepository.findByJobId(job.getId());
+            EmbeddingResult rl = results.stream().filter(r -> r.getMethod() == EmbeddingMethod.RL_ADAPTIVE).findFirst().orElse(null);
+            EmbeddingResult fixed = results.stream().filter(r -> r.getMethod() == EmbeddingMethod.FIXED_LSB).findFirst().orElse(null);
+
+            List<String> resultIds = results.stream().map(EmbeddingResult::getId).toList();
+            boolean hasAttacks = !resultIds.isEmpty() && !attackResultRepository.findByEmbeddingResultIdIn(resultIds).isEmpty();
+            boolean hasCoverAudio = new File(storageBaseDir, "cover_" + job.getId() + ".wav").exists();
+
+            summaries.add(new JobSummaryDto(
+                    job.getId(),
+                    job.getCreatedAt(),
+                    job.getCoverAudioFilename(),
+                    job.getSecretType(),
+                    job.getStatus(),
+                    job.getCoverDurationSeconds(),
+                    job.getSampleRate(),
+                    rl != null ? rl.getPsnr() : null,
+                    rl != null ? rl.getSteganalysisScore() : null,
+                    fixed != null ? fixed.getPsnr() : null,
+                    hasCoverAudio,
+                    hasAttacks
+            ));
+        }
+
+        return summaries;
+    }
+
+    @Transactional
+    public void deleteJob(String jobId) {
+        EmbeddingJob job = jobRepository.findById(jobId)
+                .orElseThrow(() -> new IllegalArgumentException("Job not found: " + jobId));
+
+        List<EmbeddingResult> results = resultRepository.findByJobId(jobId);
+        for (EmbeddingResult res : results) {
+            if (res.getStegoFilePath() != null) {
+                File f = new File(res.getStegoFilePath());
+                if (f.exists()) {
+                    f.delete();
+                }
+            }
+        }
+        File coverFile = new File(storageBaseDir, "cover_" + jobId + ".wav");
+        if (coverFile.exists()) {
+            coverFile.delete();
+        }
+
+        activeJobProgress.remove(jobId);
+        jobRepository.delete(job);
+    }
+
     public File getStegoAudioFile(String jobId, String methodStr) {
-        EmbeddingMethod method = EmbeddingMethod.valueOf(methodStr.toUpperCase());
+        if ("COVER".equalsIgnoreCase(methodStr)) {
+            if (!jobRepository.existsById(jobId)) {
+                throw new IllegalArgumentException("Job not found: " + jobId);
+            }
+            File coverFile = new File(storageBaseDir, "cover_" + jobId + ".wav");
+            if (!coverFile.exists()) {
+                throw new IllegalArgumentException("Cover audio archive is not available for job: " + jobId);
+            }
+            return coverFile;
+        }
+
+        EmbeddingMethod method;
+        try {
+            method = EmbeddingMethod.valueOf(methodStr.toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Unsupported audio stream method: " + methodStr);
+        }
+
         List<EmbeddingResult> results = resultRepository.findByJobId(jobId);
         EmbeddingResult res = results.stream().filter(r -> r.getMethod() == method).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("No result found for method: " + methodStr));

@@ -89,6 +89,19 @@ public class QLearningAgent {
      * Runs episodes over the frame sequence with decaying epsilon exploration.
      */
     public synchronized void trainOnAudioFrames(List<AudioFrameFeatures> frames, int episodes, Consumer<Double> progressCallback) {
+        trainOnAudioFrames(frames, null, episodes, progressCallback);
+    }
+
+    /**
+     * In-memory Q-Learning training using precomputed steganalysis detectability scores
+     * per (frame, action) pair when provided.
+     */
+    public synchronized void trainOnAudioFrames(
+            List<AudioFrameFeatures> frames,
+            double[][] classifierDetectabilityMatrix,
+            int episodes,
+            Consumer<Double> progressCallback
+    ) {
         if (frames == null || frames.isEmpty()) {
             return;
         }
@@ -106,7 +119,13 @@ public class QLearningAgent {
                 RLAction action = selectActionForState(s, currentEpsilon);
                 int a = action.actionId();
 
-                double reward = rewardFunction.calculateReward(currFeatures, action, 0.0);
+                double detectability = (classifierDetectabilityMatrix != null
+                        && t < classifierDetectabilityMatrix.length
+                        && a < classifierDetectabilityMatrix[t].length)
+                        ? classifierDetectabilityMatrix[t][a]
+                        : -1.0;
+
+                double reward = rewardFunction.calculateReward(currFeatures, action, detectability);
 
                 // Next state
                 int nextState = (t + 1 < nFrames) ? stateDiscretizer.discretize(frames.get(t + 1)) : s;

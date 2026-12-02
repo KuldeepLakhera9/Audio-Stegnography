@@ -7,7 +7,7 @@ interface MetricCardProps {
   unit?: string;
   subtext?: string;
   badge?: string;
-  badgeColor?: 'cyan' | 'emerald' | 'amber' | 'slate';
+  badgeColor?: 'teal' | 'emerald' | 'amber' | 'indigo' | 'slate';
   icon: LucideIcon;
 }
 
@@ -17,36 +17,37 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   unit,
   subtext,
   badge,
-  badgeColor = 'cyan',
+  badgeColor = 'teal',
   icon: Icon,
 }) => {
   const badgeClasses = {
-    cyan: 'bg-cyan-950/80 text-cyan-400 border-cyan-800/50',
-    emerald: 'bg-emerald-950/80 text-emerald-400 border-emerald-800/50',
-    amber: 'bg-amber-950/80 text-amber-400 border-amber-800/50',
-    slate: 'bg-slate-800 text-slate-300 border-slate-700',
+    teal: 'bg-teal-50 text-teal-800 border-teal-200',
+    emerald: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    amber: 'bg-amber-50 text-amber-800 border-amber-200',
+    indigo: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    slate: 'bg-slate-100 text-slate-700 border-slate-200',
   }[badgeColor];
 
   return (
-    <div className="glass-card p-5 relative overflow-hidden group hover:border-slate-700 transition-all duration-200">
-      <div className="flex items-start justify-between">
-        <div>
-          <p className="text-xs font-medium text-slate-400 uppercase tracking-wider">{label}</p>
-          <div className="mt-2 flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-display text-white tracking-tight">
+    <div className="premium-card premium-card-hover p-4 sm:p-5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider truncate">{label}</p>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold font-display text-slate-900 tracking-tight tabular-nums">
               {typeof value === 'number' && !Number.isInteger(value) ? value.toFixed(2) : value}
             </span>
-            {unit && <span className="text-xs font-mono text-slate-400">{unit}</span>}
+            {unit && <span className="text-xs font-mono font-medium text-slate-500">{unit}</span>}
           </div>
-          {subtext && <p className="mt-1 text-xs text-slate-500">{subtext}</p>}
+          {subtext && <p className="mt-1 text-xs text-slate-500 truncate">{subtext}</p>}
         </div>
 
-        <div className="flex flex-col items-end gap-2">
-          <div className="w-9 h-9 rounded-lg bg-dark-900 border border-slate-800 flex items-center justify-center text-cyan-400 group-hover:border-cyan-500/30 group-hover:text-cyan-300 transition-colors">
-            <Icon className="w-5 h-5" />
+        <div className="flex flex-col items-end gap-2 shrink-0">
+          <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200/90 flex items-center justify-center text-teal-700">
+            <Icon className="w-4 h-4" aria-hidden="true" />
           </div>
           {badge && (
-            <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${badgeClasses}`}>
+            <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${badgeClasses}`}>
               {badge}
             </span>
           )}

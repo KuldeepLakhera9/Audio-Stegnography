@@ -15,8 +15,8 @@ public record ExplainabilityResponse(
     public record PolicyDistribution(
             double percentDetailBand,
             double percentApproxBand,
-            double avgStrengthQuietFrames,
-            double avgStrengthNoisyFrames,
+            Double avgStrengthQuietFrames,
+            Double avgStrengthNoisyFrames,
             double overallAvgStrength
     ) {}
 }

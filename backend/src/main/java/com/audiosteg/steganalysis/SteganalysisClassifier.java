@@ -130,22 +130,38 @@ public class SteganalysisClassifier {
     }
 
     public String generateExplanation(double rlScore, double fixedScore, Map<String, Double> importances) {
+        return generateExplanation(Double.valueOf(rlScore), Double.valueOf(fixedScore), importances);
+    }
+
+    public String generateExplanation(Double rlScore, Double fixedScore, Map<String, Double> importances) {
         StringBuilder sb = new StringBuilder();
-        double resistanceRL = Math.round((1.0 - rlScore) * 1000.0) / 10.0;
-        double resistanceFixed = Math.round((1.0 - fixedScore) * 1000.0) / 10.0;
 
-        sb.append(String.format("The Q-Learning agent achieved a Steganalysis Resistance Score of %.1f%% ", resistanceRL));
-        sb.append(String.format("(detectability index: %.3f), outperforming the fixed 1-bit LSB baseline (%.1f%% resistance, detectability index: %.3f).\n\n",
-                rlScore, resistanceFixed, fixedScore));
+        if (rlScore != null && fixedScore != null) {
+            double resistanceRL = Math.round((1.0 - rlScore) * 1000.0) / 10.0;
+            double resistanceFixed = Math.round((1.0 - fixedScore) * 1000.0) / 10.0;
+            sb.append(String.format("The Q-Learning agent achieved a Steganalysis Resistance Score of %.1f%% ", resistanceRL));
+            sb.append(String.format("(detectability index: %.3f), compared against the fixed 1-bit LSB baseline (%.1f%% resistance, detectability index: %.3f).\n\n",
+                    rlScore, resistanceFixed, fixedScore));
+        } else if (rlScore != null) {
+            double resistanceRL = Math.round((1.0 - rlScore) * 1000.0) / 10.0;
+            sb.append(String.format("The Q-Learning agent achieved a Steganalysis Resistance Score of %.1f%% (detectability index: %.3f).\n\n",
+                    resistanceRL, rlScore));
+        } else if (fixedScore != null) {
+            double resistanceFixed = Math.round((1.0 - fixedScore) * 1000.0) / 10.0;
+            sb.append(String.format("The fixed 1-bit LSB baseline achieved a Steganalysis Resistance Score of %.1f%% (detectability index: %.3f).\n\n",
+                    resistanceFixed, fixedScore));
+        }
 
-        sb.append("Acoustic Feature Influence on Agent Policy:\n");
+        sb.append("Acoustic Feature Discrimination Weights:\n");
         for (Map.Entry<String, Double> entry : importances.entrySet()) {
-            sb.append(String.format("• %s: accounted for %.1f%% of statistical discrimination weight.\n",
+            sb.append(String.format("• %s: %.1f%% relative weight.\n",
                     entry.getKey(), entry.getValue()));
         }
 
-        sb.append("\nSummary of Agent Strategy:\n");
-        sb.append("The reinforcement learning agent learned to steer the secret payload into the DWT Detail sub-band during high-energy, noise-like audio segments, taking advantage of psychoacoustic masking thresholds. In quiet or tonal frames with high statistical vulnerability, the agent reduced embedding strength to 1 LSB or migrated to the Approximation band, effectively preserving natural LSB entropy and minimizing adjacent-sample variance.");
+        if (rlScore != null) {
+            sb.append("\nPolicy Behavior Summary:\n");
+            sb.append("During Q-Learning training, the agent routes payload bits toward DWT Detail sub-band coefficients in high-energy or noise-textured frames while throttling bit depth or switching to Approximation coefficients in quiet tonal segments to limit LSB entropy shifts.");
+        }
 
         return sb.toString();
     }
